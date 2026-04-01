@@ -1,18 +1,17 @@
-```markdown
 # GuideOS Snapshot-Manager
 
 ## Übersicht
-Der **GuideOS Snapshot-Manager** ist ein Zenity-basiertes Bash-Skript als GUI-Frontend für **Timeshift**.  
-Es ermöglicht die komfortable Verwaltung von Snapshots über eine grafische Oberfläche:
+Der **GuideOS Snapshot-Manager** ist ein GTK4/Libadwaita-basiertes GUI-Frontend für **Timeshift**.  
+Es ermöglicht die komfortable Verwaltung von Snapshots über eine moderne grafische Oberfläche:
 
 - Snapshots erstellen  
 - Snapshots löschen  
 - Anzeige von Snapshots mit Datum und Kommentar  
-- Einfache Bedienung über Zenity  
+- GRUB manuell aktualisieren per Button  
 
-- **Autor:** evilware666  
-- **Version:** 1.2  
-- **Letzte Änderung:** 26.10.2025  
+- **Autoren:** evilware666, KTT73  
+- **Version:** 2.0  
+- **Letzte Änderung:** 01.04.2026  
 - **Lizenz:** MIT  
 
 ---
@@ -20,9 +19,8 @@ Es ermöglicht die komfortable Verwaltung von Snapshots über eine grafische Obe
 ## Voraussetzungen
 - **Linux-System mit Btrfs-Dateisystem**  
 - **Timeshift** installiert und einmalig eingerichtet  
-- **Zenity** für grafische Dialoge  
+- **GTK4 & Libadwaita** für die grafische Oberfläche  
 - **Sudo-Rechte** für Snapshot-Operationen  
-- Optional: `paplay` für akustische Benachrichtigungen  
 
 ---
 
@@ -34,37 +32,34 @@ Vor der Nutzung Timeshift einmalig konfigurieren:
 ---
 
 ## Installation
-1. Skript speichern, z. B. unter `/usr/local/bin/snapshot-manager.sh`.  
-2. Datei ausführbar machen:
-   ```bash
-   chmod +x /usr/local/bin/snapshot-manager.sh
-   ```
-3. Sicherstellen, dass `timeshift` und `zenity` installiert sind:
-   ```bash
-   sudo apt install timeshift zenity
-   ```
+```bash
+sudo dpkg -i guideos-snapshot-manager_2.0_all.deb
+```
+
+Oder Abhängigkeiten manuell sicherstellen:
+```bash
+sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 timeshift
+```
 
 ---
 
 ## Nutzung
-Starte das Skript im Terminal:
+Das Programm kann über das Anwendungsmenü oder im Terminal gestartet werden:
 ```bash
-./snapshot-manager.sh
+guideos-snapshot-manager
 ```
 
-### Ablauf:
+### Funktionen:
 - **Systemprüfung:** Nur auf Btrfs-Systemen, nicht im Live-Modus.  
-- **Passwortabfrage:** Authentifizierung über Zenity.  
-- **Menü:** Auswahl zwischen Snapshot erstellen, Snapshot löschen oder Beenden.  
 - **Snapshot-Erstellung:** Eingabe eines Namens, Erstellung mit Timeshift, GRUB-Aktualisierung.  
 - **Snapshot-Löschung:** Auswahl aus Liste, Bestätigung, Löschung mit Timeshift, GRUB-Aktualisierung.  
+- **GRUB aktualisieren:** Manuell per Button in der Oberfläche.  
 
 ---
 
 ## Hinweise
 - Snapshots werden über **Timeshift** verwaltet.  
 - Nach jeder Erstellung oder Löschung wird die **GRUB-Konfiguration** automatisch aktualisiert.  
-- Akustische Signale werden abgespielt, wenn `paplay` verfügbar ist.  
 - Das Tool ist ausschließlich für **Btrfs-Systeme** geeignet.  
 
 ---
@@ -72,4 +67,3 @@ Starte das Skript im Terminal:
 ## Lizenz
 Dieses Projekt steht unter der **MIT-Lizenz**.  
 Freie Nutzung, Modifikation und Weitergabe sind erlaubt, solange der Lizenztext beibehalten wird.
-```

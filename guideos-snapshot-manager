@@ -1,149 +1,526 @@
-#!/bin/bash
+#!/usr/bin/env python3
 # -----------------------------------------------------------------------------
-# GuideOS Snapshot-Manager
+# GuideOS Snapshot-Manager (GTK4/Libadwaita)
 # -----------------------------------------------------------------------------
 # GUI-Frontend für Timeshift
 # - Snapshots erstellen
 # - Snapshots löschen
 # - Anzeige von Snapshots mit Datum und Kommentar
-# - Einfache Bedienung über Zenity
+# - Moderne Bedienung über GTK4/Libadwaita
 # -----------------------------------------------------------------------------
 # Hinweis:
 # Vor der Nutzung Timeshift einmalig einrichten:
 # 1. Alle Snapshot-Intervalle anhaken
 # 2. Home-Verzeichnis NICHT sichern (vermeidet große Snapshots)
 # -----------------------------------------------------------------------------
-# Autor: evilware666
+# Autor: evilware666, KTT73
 # Lizenz: MIT
 # -----------------------------------------------------------------------------
 
-# ========================= Systemprüfung =========================
-ROOT_FS=$(findmnt -n -o FSTYPE /)
-if [ "$ROOT_FS" != "btrfs" ]; then
-    zenity --error --title="Fehler: Nicht-Btrfs-System" \
-        --text="Dieses Tool kann nur auf Systemen mit Btrfs-Dateisystem ausgeführt werden.\nDein System verwendet: $ROOT_FS"
-    exit 1
-fi
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
 
-if [ -d "/cdrom" ] || grep -q "boot=live" /proc/cmdline; then
-    zenity --error --title="Fehler: Live-System" \
-        --text="Dieses Tool sollte nicht im Live-System ausgeführt werden."
-    exit 1
-fi
+from gi.repository import Gtk, Adw, GLib, Gio
+import subprocess
+import threading
+import re
+import os
+import shutil
+import sys
+
+APP_ID = "org.guideos.snapshot-manager"
+
+
+# ========================= Systemprüfung =========================
+def check_system():
+    try:
+        result = subprocess.run(
+            ["findmnt", "-n", "-o", "FSTYPE", "/"],
+            capture_output=True, text=True
+        )
+        fs = result.stdout.strip()
+        if fs != "btrfs":
+            return False, f"Dieses Tool kann nur auf Systemen mit Btrfs-Dateisystem ausgeführt werden.\nDein System verwendet: {fs}"
+    except Exception as e:
+        return False, str(e)
+
+    if os.path.isdir("/cdrom"):
+        return False, "Dieses Tool sollte nicht im Live-System ausgeführt werden."
+
+    try:
+        with open("/proc/cmdline") as f:
+            if "boot=live" in f.read():
+                return False, "Dieses Tool sollte nicht im Live-System ausgeführt werden."
+    except Exception:
+        pass
+
+    return True, ""
 # =================================================================
 
 
-zenity --info --title="GuideOS Snapshot-Manager - Einrichtungshinweis" \
---text="Für eine optimale Systemsicherung wird empfohlen, TimeShift wie folgt einzurichten.\n\n\
-- Btrfs aktivieren\n- Alle Snapshot-Intervalle anhaken\n- Home-Verzeichnis NICHT sichern\n\n\
-Damit ist das System vollständig abgesichert, da TimeShift neben den manuell erstellten Snapshots auch automatisch welche anlegt." \
---ok-label="OK" --width=700 --height=400
+def run_sudo(password, command):
+    proc = subprocess.run(
+        ["sudo", "-S", "-p", "", "bash", "-c", command],
+        input=password + "\n",
+        capture_output=True, text=True
+    )
+    return proc.returncode, proc.stdout, proc.stderr
 
 
-export G_MESSAGES_DEBUG=none
-TITLE="GuideOS Snapshot-Manager"
+def get_snapshots(password):
+    rc, out, _ = run_sudo(password, "timeshift --list")
+    snapshots = []
+    for line in out.splitlines():
+        m = re.search(r'(\d{4}-\d{2}-\d{2}[_-]\d{2}-\d{2}-\d{2})', line)
+        if m:
+            snap_id = m.group(1)
+            comment = line[m.end():].strip() or "(kein Kommentar)"
+            display = re.sub(r'_', ' ', snap_id)
+            display = re.sub(r'(\d{2})-(\d{2})-(\d{2})$', r'\1:\2:\3', display)
+            snapshots.append((snap_id, display, comment))
+    snapshots.sort(key=lambda x: x[0], reverse=True)
+    return snapshots
 
-PLAY_SOUND() {
-  if command -v paplay >/dev/null 2>&1 && [ -f "/usr/share/cinnamon/sounds/bell.ogg" ]; then
-    paplay "/usr/share/cinnamon/sounds/bell.ogg" 2>/dev/null &
-  fi
-}
 
-PASSWORT=$(zenity --password --title="Authentifizierung erforderlich" --text="Bitte das Passwort des aktuellen Benutzers eingeben:")
-if [ -z "$PASSWORT" ]; then
-  zenity --error --title="Abgebrochen" --text="Kein Passwort eingegeben."
-  exit 1
-fi
+def play_sound():
+    sound_file = "/usr/share/cinnamon/sounds/bell.ogg"
+    if shutil.which("paplay") and os.path.isfile(sound_file):
+        subprocess.Popen(["paplay", sound_file],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
 
-run_sudo_bash() {
-  echo "$PASSWORT" | sudo -S -p '' bash -c "$1"
-}
 
-get_snapshots() {
-  OUT=$(echo "$PASSWORT" | sudo -S -p '' timeshift --list 2>/dev/null || true)
-  result=""
-  while IFS= read -r line; do
-    id=$(printf "%s" "$line" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}[_-][0-9]{2}-[0-9]{2}-[0-9]{2}' || true)
-    if [ -n "$id" ]; then
-      comment=$(printf "%s" "$line" | sed "s/.*$id[[:space:]]*//" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-      [ -z "$comment" ] && comment="(kein Kommentar)"
-      display=$(printf "%s" "$id" | sed -E 's/_/ /; s/([0-9]{2})-([0-9]{2})-([0-9]{2})$/\1:\2:\3/')
-      result+="$id|$display|$comment"$'\n'
-    fi
-  done <<< "$OUT"
-  printf "%s" "$result"
-}
+# ========================= Passwort-Dialog =========================
+class PasswordDialog(Adw.ApplicationWindow):
+    def __init__(self, app, callback):
+        super().__init__(application=app)
+        self._callback = callback
+        self.password = None
+        self.set_title("Authentifizierung")
+        self.set_resizable(False)
 
-create_snapshot() {
-  SNAP_NAME=$(zenity --entry --title="Snapshot-Name" --text="Gib einen Namen für den Snapshot ein (optional):")
-  [ $? -ne 0 ] && return
-  [ -z "$SNAP_NAME" ] && SNAP_NAME="Manueller Snapshot"
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
 
-  zenity --info --title="Snapshot" --text="Snapshot wird erstellt — bitte warten..."
-  run_sudo_bash "timeshift --create --comments \"${SNAP_NAME}\" --yes" > /tmp/timeshift_create.log 2>&1
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    zenity --info --title="Fertig" --text="Snapshot '$SNAP_NAME' erfolgreich erstellt."
-    PLAY_SOUND complete
-    run_sudo_bash "update-grub" > /tmp/update_grub_create.log 2>&1
-    zenity --info --title="GRUB aktualisiert" --text="GRUB-Konfiguration wurde nach dem Snapshot aktualisiert."
-  else
-    zenity --text-info --title="Fehler bei Erstellung" --filename=/tmp/timeshift_create.log --width=800 --height=400
-    PLAY_SOUND dialog-error
-  fi
-}
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
 
-delete_snapshot() {
-  entries=$(get_snapshots)
-  [ -z "$entries" ] && zenity --info --title="Löschen" --text="Keine Snapshots vorhanden." && return
+        icon = Gtk.Image.new_from_icon_name("dialog-password-symbolic")
+        icon.set_pixel_size(48)
+        box.append(icon)
 
-  sorted_entries=$(printf "%s" "$entries" | sort -r)
-  counter=1
-  args=()
-  declare -A id_map
+        label = Gtk.Label(label="Bitte das Passwort des aktuellen Benutzers eingeben:")
+        label.set_wrap(True)
+        label.set_max_width_chars(32)
+        label.set_justify(Gtk.Justification.CENTER)
+        box.append(label)
 
-  while IFS='|' read -r id display comment; do
-    display_id="GuideOS-Snapshot $counter"
-    args+=("$display_id" "$display${comment:+ — $comment}")
-    id_map["$display_id"]="$id"
-    ((counter++))
-  done <<< "$sorted_entries"
+        self.entry = Gtk.PasswordEntry()
+        self.entry.set_show_peek_icon(True)
+        self.entry.connect("activate", self._on_confirm)
+        box.append(self.entry)
 
-  selected=$(zenity --list --title="Snapshot löschen" --text="Wähle Snapshot zum Löschen:" \
-            --column="Snapshot-ID" --column="Snapshots (Datum & Name)" \
-            "${args[@]}" --height=450 --width=800)
-  [ -z "$selected" ] && return
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_box.set_halign(Gtk.Align.END)
 
-  selected_id="${id_map[$selected]}"
-  zenity --question --title="Bestätigung" --text="Snapshot\n${selected}\nwirklich löschen?" --ok-label="Ja" --cancel-label="Nein"
-  [ $? -ne 0 ] && return
+        cancel_btn = Gtk.Button(label="Abbrechen")
+        cancel_btn.connect("clicked", self._on_cancel)
+        btn_box.append(cancel_btn)
 
-  run_sudo_bash "timeshift --delete --snapshot \"$selected_id\" --yes" > /tmp/timeshift_delete.log 2>&1
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    zenity --info --title="Gelöscht" --text="Snapshot '${selected}' wurde gelöscht."
-    PLAY_SOUND complete
-    run_sudo_bash "update-grub" > /tmp/update_grub_delete.log 2>&1
-    zenity --info --title="GRUB aktualisiert" --text="GRUB-Konfiguration wurde nach dem Löschen aktualisiert."
-  else
-    zenity --text-info --title="Fehler beim Löschen" --filename=/tmp/timeshift_delete.log --width=800 --height=400
-    PLAY_SOUND dialog-error
-  fi
-}
+        confirm_btn = Gtk.Button(label="OK")
+        confirm_btn.add_css_class("suggested-action")
+        confirm_btn.connect("clicked", self._on_confirm)
+        btn_box.append(confirm_btn)
 
-main_menu() {
-  while true; do
-    choice=$(zenity --list --title="$TITLE" --text="Was möchtest du tun?" \
-      --column="Aktion" --height=300 --width=500 \
-      "Snapshot erstellen" "Snapshot löschen" "Beenden")
+        box.append(btn_box)
+        toolbar.set_content(box)
+        self.set_content(toolbar)
 
-    case "$choice" in
-      "Snapshot erstellen") create_snapshot ;;
-      "Snapshot löschen") delete_snapshot ;;
-      "Beenden") exit 0 ;;
-      *) break ;;
-    esac
-  done
-}
+    def _on_confirm(self, *_):
+        self.password = self.entry.get_text()
+        self.close()
+        self._callback(self.password)
 
-main_menu
+    def _on_cancel(self, *_):
+        self.password = None
+        self.close()
+        self._callback(None)
+
+
+# ========================= Snapshot-Zeile =========================
+class SnapshotRow(Adw.ActionRow):
+    def __init__(self, counter, snap_id, display, comment):
+        super().__init__()
+        self.snap_id = snap_id
+        self.set_title(f"GuideOS-Snapshot {counter}")
+        self.set_subtitle(f"{display}  —  {comment}")
+        self.set_activatable(True)
+
+
+# ========================= Hauptfenster =========================
+class SnapshotManagerWindow(Adw.ApplicationWindow):
+    def __init__(self, app, password):
+        super().__init__(application=app)
+        self.password = password
+        self._toast_overlay = None
+        self.set_title("GuideOS Snapshot-Manager")
+        self.set_default_size(750, 620)
+
+        # Toast-Overlay als äußerster Container
+        toast_overlay = Adw.ToastOverlay()
+        self._toast_overlay = toast_overlay
+
+        toolbar_view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        toolbar_view.add_top_bar(header)
+
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        # Einrichtungshinweis-Banner
+        banner = Adw.Banner()
+        banner.set_title("Tipp: Btrfs aktivieren, alle Intervalle anhaken, Home-Verzeichnis NICHT sichern.")
+        banner.set_revealed(True)
+        main_box.append(banner)
+
+        # Scrollbereich
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_vexpand(True)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        clamp = Adw.Clamp()
+        clamp.set_maximum_size(820)
+        clamp.set_margin_top(16)
+        clamp.set_margin_bottom(16)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        self.status_label = Gtk.Label(label="Snapshots werden geladen…")
+        self.status_label.add_css_class("dim-label")
+        self.content_box.append(self.status_label)
+
+        self.snap_group = Adw.PreferencesGroup()
+        self.snap_group.set_title("Vorhandene Snapshots")
+        self.content_box.append(self.snap_group)
+
+        clamp.set_child(self.content_box)
+        scroll.set_child(clamp)
+        main_box.append(scroll)
+
+        # Aktionsleiste
+        action_bar = Gtk.ActionBar()
+
+        refresh_btn = Gtk.Button()
+        refresh_btn.set_icon_name("view-refresh-symbolic")
+        refresh_btn.set_tooltip_text("Aktualisieren")
+        refresh_btn.connect("clicked", lambda *_: self._load_snapshots())
+        action_bar.pack_start(refresh_btn)
+
+        create_btn = Gtk.Button(label="Snapshot erstellen")
+        create_btn.add_css_class("suggested-action")
+        create_btn.set_icon_name("list-add-symbolic")
+        create_btn.connect("clicked", self._on_create)
+        action_bar.pack_start(create_btn)
+
+        grub_btn = Gtk.Button(label="GRUB aktualisieren")
+        grub_btn.set_icon_name("emblem-system-symbolic")
+        grub_btn.set_tooltip_text("GRUB-Konfiguration aktualisieren (update-grub)")
+        grub_btn.connect("clicked", self._on_update_grub_manual)
+        action_bar.pack_start(grub_btn)
+
+        self.delete_btn = Gtk.Button(label="Snapshot löschen")
+        self.delete_btn.add_css_class("destructive-action")
+        self.delete_btn.set_icon_name("list-remove-symbolic")
+        self.delete_btn.connect("clicked", self._on_delete)
+        self.delete_btn.set_sensitive(False)
+        action_bar.pack_end(self.delete_btn)
+
+        main_box.append(action_bar)
+
+        toolbar_view.set_content(main_box)
+        toast_overlay.set_child(toolbar_view)
+        self.set_content(toast_overlay)
+
+        self.selected_row = None
+        self._snap_rows = []
+        self._load_snapshots()
+
+    # ---- Snapshots laden ----
+    def _load_snapshots(self):
+        self.status_label.set_label("Snapshots werden geladen…")
+        self.status_label.set_visible(True)
+        self.delete_btn.set_sensitive(False)
+        self.selected_row = None
+        threading.Thread(target=self._fetch_snapshots, daemon=True).start()
+
+    def _fetch_snapshots(self):
+        snapshots = get_snapshots(self.password)
+        GLib.idle_add(self._update_snapshot_list, snapshots)
+
+    def _update_snapshot_list(self, snapshots):
+        # Nur eigene Zeilen entfernen (keine internen GTK-Kinder anfassen)
+        for row in self._snap_rows:
+            self.snap_group.remove(row)
+        self._snap_rows = []
+
+        self.selected_row = None
+        self.delete_btn.set_sensitive(False)
+
+        if not snapshots:
+            self.status_label.set_label("Keine Snapshots vorhanden.")
+            self.status_label.set_visible(True)
+            return
+
+        self.status_label.set_visible(False)
+
+        for i, (snap_id, display, comment) in enumerate(snapshots, 1):
+            row = SnapshotRow(i, snap_id, display, comment)
+            row.connect("activated", self._on_row_activated)
+            self.snap_group.add(row)
+            self._snap_rows.append(row)
+
+    def _on_row_activated(self, row):
+        if self.selected_row and self.selected_row != row:
+            self.selected_row.remove_css_class("accent")
+        self.selected_row = row
+        row.add_css_class("accent")
+        self.delete_btn.set_sensitive(True)
+
+    # ---- Snapshot erstellen ----
+    def _on_create(self, _):
+        dialog = Adw.Dialog()
+        dialog.set_title("Snapshot erstellen")
+        dialog.set_content_width(440)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        icon = Gtk.Image.new_from_icon_name("document-save-symbolic")
+        icon.set_pixel_size(48)
+        box.append(icon)
+
+        label = Gtk.Label(label="Name für den Snapshot (optional):")
+        label.set_justify(Gtk.Justification.CENTER)
+        box.append(label)
+
+        entry = Gtk.Entry()
+        entry.set_placeholder_text("Manueller Snapshot")
+        box.append(entry)
+
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_box.set_halign(Gtk.Align.END)
+
+        cancel = Gtk.Button(label="Abbrechen")
+        cancel.connect("clicked", lambda *_: dialog.close())
+        btn_box.append(cancel)
+
+        ok = Gtk.Button(label="Erstellen")
+        ok.add_css_class("suggested-action")
+        btn_box.append(ok)
+        box.append(btn_box)
+
+        toolbar.set_content(box)
+        dialog.set_child(toolbar)
+
+        def on_confirm(*_):
+            name = entry.get_text().strip() or "Manueller Snapshot"
+            dialog.close()
+            self._run_create(name)
+
+        ok.connect("clicked", on_confirm)
+        entry.connect("activate", on_confirm)
+        dialog.present(self)
+
+    def _run_create(self, name):
+        self._show_toast("Snapshot wird erstellt…")
+        def worker():
+            rc, out, err = run_sudo(
+                self.password,
+                f'timeshift --create --comments "{name}" --yes'
+            )
+            GLib.idle_add(self._on_create_done, rc, name)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_create_done(self, rc, name):
+        if rc == 0:
+            play_sound()
+            self._show_toast(f"Snapshot '{name}' erfolgreich erstellt.")
+            self._run_update_grub("nach dem Erstellen")
+            self._load_snapshots()
+        else:
+            self._show_error_dialog("Fehler beim Erstellen",
+                                    "Der Snapshot konnte nicht erstellt werden.\nBitte Timeshift-Konfiguration prüfen.")
+
+    # ---- Snapshot löschen ----
+    def _on_delete(self, _):
+        if not self.selected_row:
+            return
+
+        snap_id = self.selected_row.snap_id
+        title = self.selected_row.get_title()
+
+        dialog = Adw.AlertDialog()
+        dialog.set_heading("Snapshot löschen?")
+        dialog.set_body(
+            f"Soll '{title}' wirklich gelöscht werden?\n"
+            "Diese Aktion kann nicht rückgängig gemacht werden."
+        )
+        dialog.add_response("cancel", "Abbrechen")
+        dialog.add_response("delete", "Löschen")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_delete_response, snap_id, title)
+        dialog.present(self)
+
+    def _on_delete_response(self, dialog, response, snap_id, title):
+        if response != "delete":
+            return
+        self._show_toast("Snapshot wird gelöscht…")
+        def worker():
+            rc, _, _ = run_sudo(
+                self.password,
+                f'timeshift --delete --snapshot "{snap_id}" --yes'
+            )
+            GLib.idle_add(self._on_delete_done, rc, title)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_delete_done(self, rc, title):
+        if rc == 0:
+            play_sound()
+            self._show_toast(f"'{title}' wurde gelöscht.")
+            self._run_update_grub("nach dem Löschen")
+            self._load_snapshots()
+        else:
+            self._show_error_dialog("Fehler beim Löschen",
+                                    "Der Snapshot konnte nicht gelöscht werden.")
+
+    # ---- GRUB aktualisieren ----
+    def _on_update_grub_manual(self, _):
+        self._show_toast("GRUB wird aktualisiert…")
+        self._run_update_grub()
+
+    def _run_update_grub(self, context=""):
+        def worker():
+            rc, out, err = run_sudo(
+                self.password,
+                "update-grub || /usr/sbin/update-grub"
+            )
+            if rc == 0:
+                suffix = f" {context}" if context else ""
+                GLib.idle_add(self._show_toast, f"GRUB-Konfiguration aktualisiert{suffix}.")
+            else:
+                detail = (err or out).strip()
+                GLib.idle_add(
+                    self._show_error_dialog,
+                    "Fehler beim GRUB-Update",
+                    f"GRUB konnte nicht aktualisiert werden.\n\n{detail}" if detail
+                    else "GRUB konnte nicht aktualisiert werden.\nBitte Terminal-Ausgabe prüfen."
+                )
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---- Hilfsmethoden ----
+    def _show_toast(self, message):
+        if self._toast_overlay:
+            toast = Adw.Toast(title=message)
+            toast.set_timeout(4)
+            self._toast_overlay.add_toast(toast)
+
+    def _show_error_dialog(self, title, body):
+        dialog = Adw.AlertDialog()
+        dialog.set_heading(title)
+        dialog.set_body(body)
+        dialog.add_response("ok", "OK")
+        dialog.present(self)
+
+
+# ========================= Anwendung =========================
+class SnapshotManagerApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.connect("activate", self._on_activate)
+
+    def _on_activate(self, app):
+        # Systemprüfung
+        ok, msg = check_system()
+        if not ok:
+            self._tmp_win = Adw.ApplicationWindow(application=app)
+            self._tmp_win.set_default_size(1, 1)
+            self._tmp_win.present()
+            d = Adw.AlertDialog()
+            d.set_heading("Systemfehler")
+            d.set_body(msg)
+            d.add_response("ok", "Beenden")
+            d.connect("response", lambda *_: app.quit())
+            d.present(self._tmp_win)
+            return
+
+        self._show_password_dialog()
+
+    def _show_password_dialog(self):
+        PasswordDialog(self, self._on_password_entered).present()
+
+    def _on_password_entered(self, password):
+        if not password:
+            self.quit()
+            return
+
+        # Passwort testen
+        rc, _, _ = run_sudo(password, "echo ok")
+        if rc != 0:
+            self._pending_password = None
+            # Fehlerfenster als eigenständiges Fenster
+            err_win = Adw.ApplicationWindow(application=self)
+            err_win.set_resizable(False)
+            err_win.set_title("Fehler")
+            toolbar = Adw.ToolbarView()
+            toolbar.add_top_bar(Adw.HeaderBar())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            box.set_margin_top(24)
+            box.set_margin_bottom(24)
+            box.set_margin_start(24)
+            box.set_margin_end(24)
+            box.append(Gtk.Image.new_from_icon_name("dialog-error-symbolic"))
+            lbl = Gtk.Label(label="Das eingegebene Passwort ist falsch.")
+            lbl.set_wrap(True)
+            box.append(lbl)
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_box.set_halign(Gtk.Align.END)
+            retry_btn = Gtk.Button(label="Erneut versuchen")
+            retry_btn.add_css_class("suggested-action")
+            retry_btn.connect("clicked", lambda *_: [err_win.close(), self._show_password_dialog()])
+            quit_btn = Gtk.Button(label="Beenden")
+            quit_btn.connect("clicked", lambda *_: self.quit())
+            btn_box.append(quit_btn)
+            btn_box.append(retry_btn)
+            box.append(btn_box)
+            toolbar.set_content(box)
+            err_win.set_content(toolbar)
+            err_win.present()
+            return
+
+        self._open_main_window(password)
+
+    def _open_main_window(self, password):
+        win = SnapshotManagerWindow(self, password)
+        win.present()
+
+
+# ========================= Start =========================
+if __name__ == "__main__":
+    app = SnapshotManagerApp()
+    sys.exit(app.run(sys.argv))

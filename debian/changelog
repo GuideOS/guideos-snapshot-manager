@@ -1,3 +1,12 @@
+guideos-snapshot-manager (2.0) unstable; urgency=medium
+
+  * Migrated UI from Zenity to GTK4/libadwaita
+  * Added UpdateGrub button
+  * Updated license to MIT
+  * Fixed copyright metadata (Upstream-Name and Source)
+
+ -- ktt73 <ktt73@guideOS.de>  Wed, 01 Apr 2026 00:00:00 +0200
+
 guideos-snapshot-manager (1.2.2) unstable; urgency=medium
 
   * Changed TimeShift setup dialog from question to info dialog
