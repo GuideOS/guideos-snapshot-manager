@@ -41,17 +41,17 @@ def check_system():
         )
         fs = result.stdout.strip()
         if fs != "btrfs":
-            return False, f"Dieses Tool kann nur auf Systemen mit Btrfs-Dateisystem ausgeführt werden.\nDein System verwendet: {fs}"
+            return False, f"Der GuideOS Snapshot Manager funktioniert nur mit einem BTRFS Dateisystem.\nDein System verwendet: {fs}"
     except Exception as e:
         return False, str(e)
 
     if os.path.isdir("/cdrom"):
-        return False, "Dieses Tool sollte nicht im Live-System ausgeführt werden."
+        return False, "Dieses Tool kann nicht im Live-System ausgeführt werden."
 
     try:
         with open("/proc/cmdline") as f:
             if "boot=live" in f.read():
-                return False, "Dieses Tool sollte nicht im Live-System ausgeführt werden."
+                return False, "Dieses Tool kann nicht im Live-System ausgeführt werden."
     except Exception:
         pass
 
@@ -61,7 +61,7 @@ def check_system():
 
 def run_sudo(password, command):
     proc = subprocess.run(
-        ["sudo", "-S", "-p", "", "bash", "-c", command],
+        ["sudo", "-S", "-k", "bash", "-c", command],
         input=password + "\n",
         capture_output=True, text=True
     )
@@ -70,6 +70,8 @@ def run_sudo(password, command):
 
 def get_snapshots(password):
     rc, out, _ = run_sudo(password, "timeshift --list")
+    if rc != 0:
+        return rc, []
     snapshots = []
     for line in out.splitlines():
         m = re.search(r'(\d{4}-\d{2}-\d{2}[_-]\d{2}-\d{2}-\d{2})', line)
@@ -80,7 +82,7 @@ def get_snapshots(password):
             display = re.sub(r'(\d{2})-(\d{2})-(\d{2})$', r'\1:\2:\3', display)
             snapshots.append((snap_id, display, comment))
     snapshots.sort(key=lambda x: x[0], reverse=True)
-    return snapshots
+    return 0, snapshots
 
 
 def play_sound():
@@ -96,7 +98,6 @@ class PasswordDialog(Adw.ApplicationWindow):
     def __init__(self, app, callback):
         super().__init__(application=app)
         self._callback = callback
-        self.password = None
         self.set_title("Authentifizierung")
         self.set_resizable(False)
 
@@ -142,12 +143,11 @@ class PasswordDialog(Adw.ApplicationWindow):
         self.set_content(toolbar)
 
     def _on_confirm(self, *_):
-        self.password = self.entry.get_text()
+        pw = self.entry.get_text()
         self.close()
-        self._callback(self.password)
+        self._callback(pw)
 
     def _on_cancel(self, *_):
-        self.password = None
         self.close()
         self._callback(None)
 
@@ -168,7 +168,7 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         super().__init__(application=app)
         self.password = password
         self._toast_overlay = None
-        self.set_title("GuideOS Snapshot-Manager")
+        self.set_title("GuideOS-Snapshot-Manager")
         self.set_default_size(750, 620)
 
         # Toast-Overlay als äußerster Container
@@ -183,9 +183,21 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
 
         # Einrichtungshinweis-Banner
         banner = Adw.Banner()
-        banner.set_title("Tipp: Btrfs aktivieren, alle Intervalle anhaken, Home-Verzeichnis NICHT sichern.")
+        banner.set_title("Tipp: In Timeshift Btrfs aktivieren, alle Intervalle nach Wahl anhaken, Home-Verzeichnis NICHT sichern.")
         banner.set_revealed(True)
         main_box.append(banner)
+
+        # Snapshot-Typ-Legende
+        legend_label = Gtk.Label()
+        legend_label.set_markup('<span size="small">O: On-Demand (manuell erstellt, Standard-Tag).  B: Boot (beim Systemstart erstellt).  H: Hourly (stündlich).  D: Daily (täglich).  W: Weekly (wöchentlich).  M: Monthly (monatlich).</span>')
+        legend_label.set_wrap(False)
+        legend_label.set_ellipsize(False)
+        legend_label.set_xalign(0)
+        legend_label.set_margin_top(6)
+        legend_label.set_margin_bottom(4)
+        legend_label.set_margin_start(12)
+        legend_label.set_margin_end(12)
+        main_box.append(legend_label)
 
         # Scrollbereich
         scroll = Gtk.ScrolledWindow()
@@ -216,17 +228,18 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         # Aktionsleiste
         action_bar = Gtk.ActionBar()
 
-        refresh_btn = Gtk.Button()
-        refresh_btn.set_icon_name("view-refresh-symbolic")
-        refresh_btn.set_tooltip_text("Aktualisieren")
-        refresh_btn.connect("clicked", lambda *_: self._load_snapshots())
-        action_bar.pack_start(refresh_btn)
-
         create_btn = Gtk.Button(label="Snapshot erstellen")
         create_btn.add_css_class("suggested-action")
         create_btn.set_icon_name("list-add-symbolic")
+        create_btn.set_tooltip_text("Snapshot erstellen")
         create_btn.connect("clicked", self._on_create)
         action_bar.pack_start(create_btn)
+
+        refresh_btn = Gtk.Button()
+        refresh_btn.set_icon_name("view-refresh-symbolic")
+        refresh_btn.set_tooltip_text("Liste aktualisieren")
+        refresh_btn.connect("clicked", lambda *_: self._load_snapshots())
+        action_bar.pack_start(refresh_btn)
 
         grub_btn = Gtk.Button(label="GRUB aktualisieren")
         grub_btn.set_icon_name("emblem-system-symbolic")
@@ -237,6 +250,7 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         self.delete_btn = Gtk.Button(label="Snapshot löschen")
         self.delete_btn.add_css_class("destructive-action")
         self.delete_btn.set_icon_name("list-remove-symbolic")
+        self.delete_btn.set_tooltip_text("Snapshot löschen")
         self.delete_btn.connect("clicked", self._on_delete)
         self.delete_btn.set_sensitive(False)
         action_bar.pack_end(self.delete_btn)
@@ -260,10 +274,13 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._fetch_snapshots, daemon=True).start()
 
     def _fetch_snapshots(self):
-        snapshots = get_snapshots(self.password)
-        GLib.idle_add(self._update_snapshot_list, snapshots)
+        rc, snapshots = get_snapshots(self.password)
+        GLib.idle_add(self._update_snapshot_list, rc, snapshots)
 
-    def _update_snapshot_list(self, snapshots):
+    def _update_snapshot_list(self, rc, snapshots):
+        if rc != 0:
+            self.get_application().quit()
+            return
         # Nur eigene Zeilen entfernen (keine internen GTK-Kinder anfassen)
         for row in self._snap_rows:
             self.snap_group.remove(row)
@@ -345,7 +362,6 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _run_create(self, name):
-        self._show_toast("Snapshot wird erstellt…")
         def worker():
             rc, out, err = run_sudo(
                 self.password,
@@ -389,7 +405,6 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
     def _on_delete_response(self, dialog, response, snap_id, title):
         if response != "delete":
             return
-        self._show_toast("Snapshot wird gelöscht…")
         def worker():
             rc, _, _ = run_sudo(
                 self.password,
@@ -410,7 +425,6 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
 
     # ---- GRUB aktualisieren ----
     def _on_update_grub_manual(self, _):
-        self._show_toast("GRUB wird aktualisiert…")
         self._run_update_grub()
 
     def _run_update_grub(self, context=""):
@@ -478,12 +492,9 @@ class SnapshotManagerApp(Adw.Application):
         if not password:
             self.quit()
             return
-
-        # Passwort testen
+        # Passwort einmalig testen
         rc, _, _ = run_sudo(password, "echo ok")
         if rc != 0:
-            self._pending_password = None
-            # Fehlerfenster als eigenständiges Fenster
             err_win = Adw.ApplicationWindow(application=self)
             err_win.set_resizable(False)
             err_win.set_title("Fehler")
@@ -512,12 +523,10 @@ class SnapshotManagerApp(Adw.Application):
             err_win.set_content(toolbar)
             err_win.present()
             return
-
         self._open_main_window(password)
 
     def _open_main_window(self, password):
-        win = SnapshotManagerWindow(self, password)
-        win.present()
+        SnapshotManagerWindow(self, password).present()
 
 
 # ========================= Start =========================

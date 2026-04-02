@@ -10,8 +10,8 @@ Es ermöglicht die komfortable Verwaltung von Snapshots über eine moderne grafi
 - GRUB manuell aktualisieren per Button  
 
 - **Autoren:** evilware666, KTT73  
-- **Version:** 2.0  
-- **Letzte Änderung:** 01.04.2026  
+- **Version:** 2.1  
+- **Letzte Änderung:** 02.04.2026  
 - **Lizenz:** MIT  
 
 ---
@@ -33,7 +33,7 @@ Vor der Nutzung Timeshift einmalig konfigurieren:
 
 ## Installation
 ```bash
-sudo dpkg -i guideos-snapshot-manager_2.0_all.deb
+sudo dpkg -i guideos-snapshot-manager_2.1_all.deb
 ```
 
 Oder Abhängigkeiten manuell sicherstellen:
@@ -51,6 +51,8 @@ guideos-snapshot-manager
 
 ### Funktionen:
 - **Systemprüfung:** Nur auf Btrfs-Systemen, nicht im Live-Modus.  
+- **Authentifizierung:** Beim Start wird einmalig das Benutzerpasswort abgefragt (sudo). Es wird für die gesamte Session im Speicher gehalten.  
+- **Snapshot-Typ-Legende:** Unterhalb des Hinweisbands wird angezeigt, was die Kürzel O/B/H/D/W/M bedeuten.  
 - **Snapshot-Erstellung:** Eingabe eines Namens, Erstellung mit Timeshift, GRUB-Aktualisierung.  
 - **Snapshot-Löschung:** Auswahl aus Liste, Bestätigung, Löschung mit Timeshift, GRUB-Aktualisierung.  
 - **GRUB aktualisieren:** Manuell per Button in der Oberfläche.  
