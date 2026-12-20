@@ -1,0 +1,36 @@
+name: Build and attach DEB
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release
+        uses: actions/checkout@v4
+
+      - name: Install Debian build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes build-essential debhelper
+
+      - name: Build DEB package
+        run: dpkg-buildpackage --build=binary --no-sign
+
+      - name: Attach DEB to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deb_files=(../*.deb)
+          if [[ ! -e "${deb_files[0]}" ]]; then
+            echo "No DEB package was produced." >&2
+            exit 1
+          fi
+          gh release upload "$GITHUB_REF_NAME" "${deb_files[@]}" \
+            --clobber \
+            --repo "$GITHUB_REPOSITORY"

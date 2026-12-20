@@ -32,6 +32,9 @@ Vor der Nutzung Timeshift einmalig konfigurieren:
 ---
 
 ## Installation
+Bei jedem veröffentlichten GitHub-Release wird automatisch ein DEB-Paket erstellt und
+als Release-Datei bereitgestellt.
+
 ```bash
 sudo dpkg -i guideos-snapshot-manager_2.1_all.deb
 ```
