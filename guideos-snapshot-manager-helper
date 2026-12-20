@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+
+import os
+import json
+import re
+import shutil
+import subprocess
+import sys
+
+
+def fail(message, emit):
+    emit(message)
+    return 1
+
+
+def run_command(command, emit):
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            errors="replace"
+        )
+    except (OSError, ValueError) as error:
+        return fail(str(error), emit)
+
+    if process.stdout is not None:
+        for line in process.stdout:
+            emit(line.rstrip("\n"))
+    return process.wait()
+
+
+def run_action(args, emit):
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return fail("Ungültige Aktion oder Argumente.", emit)
+    if not args:
+        return fail("Keine Aktion angegeben.", emit)
+
+    action, *parameters = args
+    if action == "list" and not parameters:
+        return run_command(["timeshift", "--list"], emit)
+    if action == "create" and len(parameters) == 1:
+        return run_command([
+            "timeshift", "--create", "--comments", parameters[0], "--yes"
+        ], emit)
+    if action == "delete" and len(parameters) == 1:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[_-]\d{2}-\d{2}-\d{2}", parameters[0]):
+            return fail("Ungültige Snapshot-ID.", emit)
+        return run_command([
+            "timeshift", "--delete", "--snapshot", parameters[0], "--yes"
+        ], emit)
+    if action == "grub" and not parameters:
+        update_grub = shutil.which("update-grub")
+        if update_grub is None:
+            return run_command(["/usr/sbin/update-grub"], emit)
+        result = run_command([update_grub], emit)
+        if result != 0 and update_grub != "/usr/sbin/update-grub":
+            return run_command(["/usr/sbin/update-grub"], emit)
+        return result
+
+    return fail("Ungültige Aktion oder Argumente.", emit)
+
+
+def send_message(message):
+    print(json.dumps(message, ensure_ascii=True), flush=True)
+
+
+def serve():
+    send_message({"type": "ready"})
+    for line in sys.stdin:
+        try:
+            args = json.loads(line)
+        except json.JSONDecodeError:
+            send_message({"type": "output", "text": "Ungültige Anfrage."})
+            send_message({"type": "result", "returncode": 1})
+            continue
+        result = run_action(
+            args, lambda text: send_message({"type": "output", "text": text})
+        )
+        send_message({"type": "result", "returncode": result})
+    return 0
+
+
+def main(args):
+    if os.geteuid() != 0:
+        return fail("Dieser Hilfsprozess muss mit pkexec gestartet werden.",
+                    lambda text: print(text, file=sys.stderr, flush=True))
+    if args == ["--serve"]:
+        return serve()
+    return run_action(args, lambda text: print(text, flush=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -24,12 +24,14 @@ gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib, Gio
 import subprocess
 import threading
+import json
 import re
 import os
 import shutil
 import sys
 
 APP_ID = "org.guideos.snapshot-manager"
+HELPER_SYSTEM_PATH = "/usr/libexec/guideos-snapshot-manager-helper"
 
 
 # ========================= Systemprüfung =========================
@@ -59,19 +61,86 @@ def check_system():
 # =================================================================
 
 
-def run_sudo(password, command):
-    proc = subprocess.run(
-        ["sudo", "-S", "-k", "bash", "-c", command],
-        input=password + "\n",
-        capture_output=True, text=True
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+def helper_path():
+    local_helper = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "guideos-snapshot-manager-helper")
+    return local_helper if os.path.isfile(local_helper) else HELPER_SYSTEM_PATH
 
 
-def get_snapshots(password):
-    rc, out, _ = run_sudo(password, "timeshift --list")
-    if rc != 0:
-        return rc, []
+class PrivilegedSession:
+    def __init__(self):
+        self.process = None
+        self.started = False
+        self.ready = False
+        self.cleanup_thread = None
+
+    def start(self):
+        if self.started:
+            if not self.ready:
+                raise RuntimeError(
+                    "Der Hilfsprozess ist nicht verfügbar. Bitte das Programm neu starten."
+                )
+            return
+        self.started = True
+        self.process = subprocess.Popen(
+            ["pkexec", "--disable-internal-agent", helper_path(), "--serve"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace"
+        )
+        message = self._read_message()
+        if message != {"type": "ready"}:
+            raise RuntimeError("Der Hilfsprozess konnte nicht gestartet werden.")
+        self.ready = True
+
+    def _read_message(self):
+        line = self.process.stdout.readline()
+        if not line:
+            code = self.process.wait()
+            raise RuntimeError(
+                f"Der Hilfsprozess wurde beendet (Exit-Code {code}). "
+                "Bitte das Programm neu starten."
+            )
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(line.strip()) from error
+        if not isinstance(message, dict):
+            raise RuntimeError("Ungültige Antwort vom Hilfsprozess.")
+        return message
+
+    def run(self, args, emit):
+        self.start()
+        if self.process is None or self.process.poll() is not None:
+            raise RuntimeError("Der Hilfsprozess läuft nicht. Bitte das Programm neu starten.")
+        try:
+            self.process.stdin.write(json.dumps(args, ensure_ascii=True) + "\n")
+            self.process.stdin.flush()
+        except OSError as error:
+            raise RuntimeError(f"Anfrage an den Hilfsprozess fehlgeschlagen: {error}") from error
+        output = []
+        while True:
+            message = self._read_message()
+            if message.get("type") == "output" and isinstance(message.get("text"), str):
+                output.append(message["text"])
+                emit(message["text"])
+            elif message.get("type") == "result" and type(message.get("returncode")) is int:
+                return message["returncode"], "\n".join(output)
+            else:
+                raise RuntimeError("Ungültige Antwort vom Hilfsprozess.")
+
+    def close(self):
+        if self.process is not None and self.process.stdin is not None:
+            self.process.stdin.close()
+
+            def cleanup():
+                self.process.wait()
+                self.process.stdout.close()
+
+            self.cleanup_thread = threading.Thread(target=cleanup, daemon=True)
+            self.cleanup_thread.start()
+
+
+def parse_snapshots(out):
     snapshots = []
     for line in out.splitlines():
         m = re.search(r'(\d{4}-\d{2}-\d{2}[_-]\d{2}-\d{2}-\d{2})', line)
@@ -82,7 +151,7 @@ def get_snapshots(password):
             display = re.sub(r'(\d{2})-(\d{2})-(\d{2})$', r'\1:\2:\3', display)
             snapshots.append((snap_id, display, comment))
     snapshots.sort(key=lambda x: x[0], reverse=True)
-    return 0, snapshots
+    return snapshots
 
 
 def play_sound():
@@ -91,65 +160,6 @@ def play_sound():
         subprocess.Popen(["paplay", sound_file],
                          stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
-
-
-# ========================= Passwort-Dialog =========================
-class PasswordDialog(Adw.ApplicationWindow):
-    def __init__(self, app, callback):
-        super().__init__(application=app)
-        self._callback = callback
-        self.set_title("Authentifizierung")
-        self.set_resizable(False)
-
-        toolbar = Adw.ToolbarView()
-        header = Adw.HeaderBar()
-        toolbar.add_top_bar(header)
-
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(16)
-        box.set_margin_bottom(16)
-        box.set_margin_start(24)
-        box.set_margin_end(24)
-
-        icon = Gtk.Image.new_from_icon_name("dialog-password-symbolic")
-        icon.set_pixel_size(48)
-        box.append(icon)
-
-        label = Gtk.Label(label="Bitte das Passwort des aktuellen Benutzers eingeben:")
-        label.set_wrap(True)
-        label.set_max_width_chars(32)
-        label.set_justify(Gtk.Justification.CENTER)
-        box.append(label)
-
-        self.entry = Gtk.PasswordEntry()
-        self.entry.set_show_peek_icon(True)
-        self.entry.connect("activate", self._on_confirm)
-        box.append(self.entry)
-
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_box.set_halign(Gtk.Align.END)
-
-        cancel_btn = Gtk.Button(label="Abbrechen")
-        cancel_btn.connect("clicked", self._on_cancel)
-        btn_box.append(cancel_btn)
-
-        confirm_btn = Gtk.Button(label="OK")
-        confirm_btn.add_css_class("suggested-action")
-        confirm_btn.connect("clicked", self._on_confirm)
-        btn_box.append(confirm_btn)
-
-        box.append(btn_box)
-        toolbar.set_content(box)
-        self.set_content(toolbar)
-
-    def _on_confirm(self, *_):
-        pw = self.entry.get_text()
-        self.close()
-        self._callback(pw)
-
-    def _on_cancel(self, *_):
-        self.close()
-        self._callback(None)
 
 
 # ========================= Snapshot-Zeile =========================
@@ -164,12 +174,15 @@ class SnapshotRow(Adw.ActionRow):
 
 # ========================= Hauptfenster =========================
 class SnapshotManagerWindow(Adw.ApplicationWindow):
-    def __init__(self, app, password):
+    def __init__(self, app):
         super().__init__(application=app)
-        self.password = password
         self._toast_overlay = None
+        self._operation_running = False
+        self._progress_source = None
+        self._session = PrivilegedSession()
+        self.connect("close-request", self._on_close_request)
         self.set_title("GuideOS-Snapshot-Manager")
-        self.set_default_size(750, 620)
+        self.set_default_size(900, 760)
 
         # Toast-Overlay als äußerster Container
         toast_overlay = Adw.ToastOverlay()
@@ -190,9 +203,9 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         # Snapshot-Typ-Legende
         legend_label = Gtk.Label()
         legend_label.set_markup('<span size="small">O: On-Demand (manuell erstellt, Standard-Tag).  B: Boot (beim Systemstart erstellt).  H: Hourly (stündlich).  D: Daily (täglich).  W: Weekly (wöchentlich).  M: Monthly (monatlich).</span>')
-        legend_label.set_wrap(False)
-        legend_label.set_ellipsize(False)
-        legend_label.set_xalign(0)
+        legend_label.set_wrap(True)
+        legend_label.set_justify(Gtk.Justification.CENTER)
+        legend_label.set_xalign(0.5)
         legend_label.set_margin_top(6)
         legend_label.set_margin_bottom(4)
         legend_label.set_margin_start(12)
@@ -213,9 +226,9 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
 
         self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
-        self.status_label = Gtk.Label(label="Snapshots werden geladen…")
-        self.status_label.add_css_class("dim-label")
-        self.content_box.append(self.status_label)
+        self.list_status_label = Gtk.Label(label="Snapshots werden geladen…")
+        self.list_status_label.add_css_class("dim-label")
+        self.content_box.append(self.list_status_label)
 
         self.snap_group = Adw.PreferencesGroup()
         self.snap_group.set_title("Vorhandene Snapshots")
@@ -223,29 +236,84 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
 
         clamp.set_child(self.content_box)
         scroll.set_child(clamp)
-        main_box.append(scroll)
+        panes = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        panes.set_vexpand(True)
+        panes.set_start_child(scroll)
+        panes.set_resize_start_child(True)
+        panes.set_resize_end_child(True)
+        panes.set_shrink_start_child(False)
+        panes.set_shrink_end_child(False)
+        panes.set_position(390)
+        self.status_panes = panes
+        main_box.append(panes)
+
+        status_expander = Gtk.Expander(label="Status")
+        status_expander.set_expanded(False)
+        status_expander.set_margin_start(16)
+        status_expander.set_margin_end(16)
+        status_expander.set_margin_top(6)
+        status_expander.set_margin_bottom(8)
+        self.status_expander = status_expander
+        self.status_expanded_position = 390
+        status_expander.connect(
+            "notify::expanded",
+            self._on_status_expanded
+        )
+
+        status_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+
+        self.status_label = Gtk.Label(label="Bereit")
+        self.status_label.set_xalign(0)
+        status_box.append(self.status_label)
+
+        self.status_progress = Gtk.ProgressBar()
+        self.status_progress.set_visible(False)
+        status_box.append(self.status_progress)
+
+        self.status_log = Gtk.TextView()
+        self.status_log.set_editable(False)
+        self.status_log.set_cursor_visible(False)
+        self.status_log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.status_log.add_css_class("monospace")
+        self.status_scroll = Gtk.ScrolledWindow()
+        self.status_scroll.set_min_content_height(220)
+        self.status_scroll.set_vexpand(True)
+        self.status_scroll.set_policy(
+            Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
+        )
+        self.status_scroll.set_child(self.status_log)
+        status_box.append(self.status_scroll)
+        status_expander.set_child(status_box)
+        panes.set_end_child(status_expander)
+        panes.connect("map", self._on_status_panes_mapped)
+        GLib.idle_add(self._collapse_status_pane)
 
         # Aktionsleiste
         action_bar = Gtk.ActionBar()
+        action_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        action_bar.set_center_widget(action_buttons)
 
         create_btn = Gtk.Button(label="Snapshot erstellen")
+        self.create_btn = create_btn
         create_btn.add_css_class("suggested-action")
         create_btn.set_icon_name("list-add-symbolic")
         create_btn.set_tooltip_text("Snapshot erstellen")
         create_btn.connect("clicked", self._on_create)
-        action_bar.pack_start(create_btn)
+        action_buttons.append(create_btn)
 
         refresh_btn = Gtk.Button()
+        self.refresh_btn = refresh_btn
         refresh_btn.set_icon_name("view-refresh-symbolic")
         refresh_btn.set_tooltip_text("Liste aktualisieren")
         refresh_btn.connect("clicked", lambda *_: self._load_snapshots())
-        action_bar.pack_start(refresh_btn)
+        action_buttons.append(refresh_btn)
 
         grub_btn = Gtk.Button(label="GRUB aktualisieren")
+        self.grub_btn = grub_btn
         grub_btn.set_icon_name("emblem-system-symbolic")
         grub_btn.set_tooltip_text("GRUB-Konfiguration aktualisieren (update-grub)")
         grub_btn.connect("clicked", self._on_update_grub_manual)
-        action_bar.pack_start(grub_btn)
+        action_buttons.append(grub_btn)
 
         self.delete_btn = Gtk.Button(label="Snapshot löschen")
         self.delete_btn.add_css_class("destructive-action")
@@ -253,7 +321,7 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         self.delete_btn.set_tooltip_text("Snapshot löschen")
         self.delete_btn.connect("clicked", self._on_delete)
         self.delete_btn.set_sensitive(False)
-        action_bar.pack_end(self.delete_btn)
+        action_buttons.append(self.delete_btn)
 
         main_box.append(action_bar)
 
@@ -265,21 +333,132 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         self._snap_rows = []
         self._load_snapshots()
 
+    def _append_status(self, message):
+        buffer = self.status_log.get_buffer()
+        end = buffer.get_end_iter()
+        buffer.insert(end, message + "\n")
+        end = buffer.get_end_iter()
+        self.status_log.scroll_to_iter(end, 0.0, False, 0.0, 1.0)
+
+    def _collapse_status_pane(self):
+        height = self.status_panes.get_height()
+        if height > 44:
+            self.status_panes.set_position(height - 44)
+        return False
+
+    def _on_status_panes_mapped(self, _panes):
+        GLib.idle_add(self._collapse_status_pane)
+        GLib.timeout_add(50, self._collapse_status_pane)
+
+    def _on_status_expanded(self, expander, _pspec):
+        if expander.get_expanded():
+            self.status_panes.set_position(self.status_expanded_position)
+        else:
+            position = self.status_panes.get_position()
+            height = self.status_panes.get_height()
+            if position < height - 44:
+                self.status_expanded_position = position
+            GLib.idle_add(self._collapse_status_pane)
+
+    def _pulse_progress(self):
+        self.status_progress.pulse()
+        return True
+
+    def _on_close_request(self, _window):
+        if self._operation_running:
+            self._append_status(
+                "Bitte warten, bis der laufende Vorgang abgeschlossen ist."
+            )
+            return True
+        self._session.close()
+        return False
+
+    def _set_busy(self, busy):
+        self._operation_running = busy
+        self.create_btn.set_sensitive(not busy)
+        self.refresh_btn.set_sensitive(not busy)
+        self.grub_btn.set_sensitive(not busy)
+        self.delete_btn.set_sensitive(not busy and self.selected_row is not None)
+        self.status_progress.set_visible(busy)
+        if busy:
+            self._progress_source = GLib.timeout_add(
+                100, self._pulse_progress
+            )
+        elif self._progress_source is not None:
+            GLib.source_remove(self._progress_source)
+            self._progress_source = None
+
+    def _run_operations(self, description, operations, callback):
+        if self._operation_running:
+            return
+        self._set_busy(True)
+        self.status_label.set_label(description)
+        self._append_status(f"▶ {description}")
+
+        def worker():
+            results = []
+            for operation, *arguments in operations:
+                labels = {
+                    "list": "Snapshot-Liste laden",
+                    "create": "Snapshot erstellen",
+                    "delete": "Snapshot löschen",
+                    "grub": "GRUB aktualisieren",
+                }
+                GLib.idle_add(self._append_status, f"→ {labels[operation]}")
+                try:
+                    returncode, output = self._session.run(
+                        [operation, *arguments],
+                        lambda line: GLib.idle_add(self._append_status, line)
+                    )
+                except (OSError, RuntimeError) as error:
+                    results.append((1, str(error)))
+                    GLib.idle_add(self._append_status, f"Fehler: {error}")
+                    break
+                results.append((returncode, output))
+                if returncode != 0 and operation != "grub":
+                    break
+
+            GLib.idle_add(self._finish_operations, description, results, callback)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_operations(self, description, results, callback):
+        self._set_busy(False)
+        rc = next(
+            (result_rc for result_rc, _ in results if result_rc != 0),
+            0 if results else 1
+        )
+        if rc == 0:
+            self.status_label.set_label(f"{description}: abgeschlossen")
+            self._append_status(f"✓ {description} abgeschlossen")
+        else:
+            self.status_label.set_label(f"{description}: fehlgeschlagen")
+            self._append_status(
+                f"✗ {description} fehlgeschlagen (Exit-Code {rc})"
+            )
+        callback(rc, results)
+
     # ---- Snapshots laden ----
     def _load_snapshots(self):
         self.status_label.set_label("Snapshots werden geladen…")
-        self.status_label.set_visible(True)
+        self.list_status_label.set_label("Snapshots werden geladen…")
+        self.list_status_label.set_visible(True)
         self.delete_btn.set_sensitive(False)
         self.selected_row = None
-        threading.Thread(target=self._fetch_snapshots, daemon=True).start()
-
-    def _fetch_snapshots(self):
-        rc, snapshots = get_snapshots(self.password)
-        GLib.idle_add(self._update_snapshot_list, rc, snapshots)
+        self._run_operations(
+            "Snapshots werden geladen",
+            [("list",)],
+            lambda rc, results: self._update_snapshot_list(
+                rc, parse_snapshots(results[-1][1]) if rc == 0 else []
+            )
+        )
 
     def _update_snapshot_list(self, rc, snapshots):
         if rc != 0:
-            self.get_application().quit()
+            self.status_label.set_label(
+                "Snapshots konnten nicht geladen werden. Details stehen im Status."
+            )
+            self.list_status_label.set_label("Snapshots konnten nicht geladen werden.")
             return
         # Nur eigene Zeilen entfernen (keine internen GTK-Kinder anfassen)
         for row in self._snap_rows:
@@ -291,10 +470,12 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
 
         if not snapshots:
             self.status_label.set_label("Keine Snapshots vorhanden.")
-            self.status_label.set_visible(True)
+            self.list_status_label.set_label("Keine Snapshots vorhanden.")
+            self.list_status_label.set_visible(True)
             return
 
-        self.status_label.set_visible(False)
+        self.status_label.set_label(f"{len(snapshots)} Snapshot(s) geladen.")
+        self.list_status_label.set_visible(False)
 
         for i, (snap_id, display, comment) in enumerate(snapshots, 1):
             row = SnapshotRow(i, snap_id, display, comment)
@@ -307,7 +488,7 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
             self.selected_row.remove_css_class("accent")
         self.selected_row = row
         row.add_css_class("accent")
-        self.delete_btn.set_sensitive(True)
+        self.delete_btn.set_sensitive(not self._operation_running)
 
     # ---- Snapshot erstellen ----
     def _on_create(self, _):
@@ -362,23 +543,37 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _run_create(self, name):
-        def worker():
-            rc, out, err = run_sudo(
-                self.password,
-                f'timeshift --create --comments "{name}" --yes'
-            )
-            GLib.idle_add(self._on_create_done, rc, name)
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_operations(
+            f"Snapshot '{name}' wird erstellt",
+            [("create", name), ("grub",), ("list",)],
+            lambda rc, results: self._on_create_done(rc, name, results)
+        )
 
-    def _on_create_done(self, rc, name):
-        if rc == 0:
+    def _on_create_done(self, _rc, name, results):
+        if results and results[0][0] == 0:
             play_sound()
-            self._show_toast(f"Snapshot '{name}' erfolgreich erstellt.")
-            self._run_update_grub("nach dem Erstellen")
-            self._load_snapshots()
+            if len(results) > 2 and results[2][0] == 0:
+                self._update_snapshot_list(
+                    0, parse_snapshots(results[2][1])
+                )
+            if len(results) > 1 and results[1][0] != 0:
+                self.status_label.set_label(
+                    "Snapshot erstellt, aber GRUB-Update fehlgeschlagen."
+                )
+                self._append_status(
+                    "Snapshot erstellt, aber GRUB-Update fehlgeschlagen."
+                )
+            elif len(results) > 2 and results[2][0] != 0:
+                self.status_label.set_label(
+                    "Snapshot erstellt; Snapshot-Liste konnte nicht aktualisiert werden."
+                )
+                self._append_status(
+                    "Snapshot erstellt; Snapshot-Liste konnte nicht aktualisiert werden."
+                )
         else:
-            self._show_error_dialog("Fehler beim Erstellen",
-                                    "Der Snapshot konnte nicht erstellt werden.\nBitte Timeshift-Konfiguration prüfen.")
+            self._append_status(
+                "Der Snapshot-Vorgang wurde abgebrochen. Prüfe Timeshift- und GRUB-Ausgabe."
+            )
 
     # ---- Snapshot löschen ----
     def _on_delete(self, _):
@@ -405,60 +600,49 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
     def _on_delete_response(self, dialog, response, snap_id, title):
         if response != "delete":
             return
-        def worker():
-            rc, _, _ = run_sudo(
-                self.password,
-                f'timeshift --delete --snapshot "{snap_id}" --yes'
-            )
-            GLib.idle_add(self._on_delete_done, rc, title)
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_operations(
+            f"'{title}' wird gelöscht",
+            [("delete", snap_id), ("grub",), ("list",)],
+            lambda rc, results: self._on_delete_done(rc, title, results)
+        )
 
-    def _on_delete_done(self, rc, title):
-        if rc == 0:
+    def _on_delete_done(self, _rc, title, results):
+        if results and results[0][0] == 0:
             play_sound()
-            self._show_toast(f"'{title}' wurde gelöscht.")
-            self._run_update_grub("nach dem Löschen")
-            self._load_snapshots()
+            if len(results) > 2 and results[2][0] == 0:
+                self._update_snapshot_list(
+                    0, parse_snapshots(results[2][1])
+                )
+            if len(results) > 1 and results[1][0] != 0:
+                self.status_label.set_label(
+                    "Snapshot gelöscht, aber GRUB-Update fehlgeschlagen."
+                )
+                self._append_status(
+                    "Snapshot gelöscht, aber GRUB-Update fehlgeschlagen."
+                )
+            elif len(results) > 2 and results[2][0] != 0:
+                self.status_label.set_label(
+                    "Snapshot gelöscht; Snapshot-Liste konnte nicht aktualisiert werden."
+                )
+                self._append_status(
+                    "Snapshot gelöscht; Snapshot-Liste konnte nicht aktualisiert werden."
+                )
         else:
-            self._show_error_dialog("Fehler beim Löschen",
-                                    "Der Snapshot konnte nicht gelöscht werden.")
+            self._append_status(
+                "Der Löschvorgang wurde abgebrochen. Prüfe Timeshift- und GRUB-Ausgabe."
+            )
 
     # ---- GRUB aktualisieren ----
     def _on_update_grub_manual(self, _):
         self._run_update_grub()
 
     def _run_update_grub(self, context=""):
-        def worker():
-            rc, out, err = run_sudo(
-                self.password,
-                "update-grub || /usr/sbin/update-grub"
-            )
-            if rc == 0:
-                suffix = f" {context}" if context else ""
-                GLib.idle_add(self._show_toast, f"GRUB-Konfiguration aktualisiert{suffix}.")
-            else:
-                detail = (err or out).strip()
-                GLib.idle_add(
-                    self._show_error_dialog,
-                    "Fehler beim GRUB-Update",
-                    f"GRUB konnte nicht aktualisiert werden.\n\n{detail}" if detail
-                    else "GRUB konnte nicht aktualisiert werden.\nBitte Terminal-Ausgabe prüfen."
-                )
-        threading.Thread(target=worker, daemon=True).start()
-
-    # ---- Hilfsmethoden ----
-    def _show_toast(self, message):
-        if self._toast_overlay:
-            toast = Adw.Toast(title=message)
-            toast.set_timeout(4)
-            self._toast_overlay.add_toast(toast)
-
-    def _show_error_dialog(self, title, body):
-        dialog = Adw.AlertDialog()
-        dialog.set_heading(title)
-        dialog.set_body(body)
-        dialog.add_response("ok", "OK")
-        dialog.present(self)
+        suffix = f" {context}" if context else ""
+        self._run_operations(
+            f"GRUB-Konfiguration aktualisieren{suffix}",
+            [("grub",)],
+            lambda rc, _results: None
+        )
 
 
 # ========================= Anwendung =========================
@@ -469,6 +653,10 @@ class SnapshotManagerApp(Adw.Application):
         self.connect("activate", self._on_activate)
 
     def _on_activate(self, app):
+        window = app.get_active_window()
+        if window is not None:
+            window.present()
+            return
         # Systemprüfung
         ok, msg = check_system()
         if not ok:
@@ -483,50 +671,7 @@ class SnapshotManagerApp(Adw.Application):
             d.present(self._tmp_win)
             return
 
-        self._show_password_dialog()
-
-    def _show_password_dialog(self):
-        PasswordDialog(self, self._on_password_entered).present()
-
-    def _on_password_entered(self, password):
-        if not password:
-            self.quit()
-            return
-        # Passwort einmalig testen
-        rc, _, _ = run_sudo(password, "echo ok")
-        if rc != 0:
-            err_win = Adw.ApplicationWindow(application=self)
-            err_win.set_resizable(False)
-            err_win.set_title("Fehler")
-            toolbar = Adw.ToolbarView()
-            toolbar.add_top_bar(Adw.HeaderBar())
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-            box.set_margin_top(24)
-            box.set_margin_bottom(24)
-            box.set_margin_start(24)
-            box.set_margin_end(24)
-            box.append(Gtk.Image.new_from_icon_name("dialog-error-symbolic"))
-            lbl = Gtk.Label(label="Das eingegebene Passwort ist falsch.")
-            lbl.set_wrap(True)
-            box.append(lbl)
-            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            btn_box.set_halign(Gtk.Align.END)
-            retry_btn = Gtk.Button(label="Erneut versuchen")
-            retry_btn.add_css_class("suggested-action")
-            retry_btn.connect("clicked", lambda *_: [err_win.close(), self._show_password_dialog()])
-            quit_btn = Gtk.Button(label="Beenden")
-            quit_btn.connect("clicked", lambda *_: self.quit())
-            btn_box.append(quit_btn)
-            btn_box.append(retry_btn)
-            box.append(btn_box)
-            toolbar.set_content(box)
-            err_win.set_content(toolbar)
-            err_win.present()
-            return
-        self._open_main_window(password)
-
-    def _open_main_window(self, password):
-        SnapshotManagerWindow(self, password).present()
+        SnapshotManagerWindow(self).present()
 
 
 # ========================= Start =========================
