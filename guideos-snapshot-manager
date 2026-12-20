@@ -244,18 +244,23 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         panes.set_shrink_start_child(False)
         panes.set_shrink_end_child(False)
         panes.set_position(390)
+        self.status_panes = panes
         main_box.append(panes)
 
-        status_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        status_box.set_margin_start(16)
-        status_box.set_margin_end(16)
-        status_box.set_margin_top(6)
-        status_box.set_margin_bottom(8)
+        status_expander = Gtk.Expander(label="Status")
+        status_expander.set_expanded(False)
+        status_expander.set_margin_start(16)
+        status_expander.set_margin_end(16)
+        status_expander.set_margin_top(6)
+        status_expander.set_margin_bottom(8)
+        self.status_expander = status_expander
+        self.status_expanded_position = 390
+        status_expander.connect(
+            "notify::expanded",
+            self._on_status_expanded
+        )
 
-        status_title = Gtk.Label(label="Status")
-        status_title.add_css_class("heading")
-        status_title.set_xalign(0)
-        status_box.append(status_title)
+        status_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
         self.status_label = Gtk.Label(label="Bereit")
         self.status_label.set_xalign(0)
@@ -278,7 +283,10 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         )
         self.status_scroll.set_child(self.status_log)
         status_box.append(self.status_scroll)
-        panes.set_end_child(status_box)
+        status_expander.set_child(status_box)
+        panes.set_end_child(status_expander)
+        panes.connect("map", self._on_status_panes_mapped)
+        GLib.idle_add(self._collapse_status_pane)
 
         # Aktionsleiste
         action_bar = Gtk.ActionBar()
@@ -331,6 +339,26 @@ class SnapshotManagerWindow(Adw.ApplicationWindow):
         buffer.insert(end, message + "\n")
         end = buffer.get_end_iter()
         self.status_log.scroll_to_iter(end, 0.0, False, 0.0, 1.0)
+
+    def _collapse_status_pane(self):
+        height = self.status_panes.get_height()
+        if height > 44:
+            self.status_panes.set_position(height - 44)
+        return False
+
+    def _on_status_panes_mapped(self, _panes):
+        GLib.idle_add(self._collapse_status_pane)
+        GLib.timeout_add(50, self._collapse_status_pane)
+
+    def _on_status_expanded(self, expander, _pspec):
+        if expander.get_expanded():
+            self.status_panes.set_position(self.status_expanded_position)
+        else:
+            position = self.status_panes.get_position()
+            height = self.status_panes.get_height()
+            if position < height - 44:
+                self.status_expanded_position = position
+            GLib.idle_add(self._collapse_status_pane)
 
     def _pulse_progress(self):
         self.status_progress.pulse()

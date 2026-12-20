@@ -3,7 +3,8 @@ guideos-snapshot-manager (2.2) stable; urgency=medium
   * Replace sudo password handling with a restricted pkexec helper and
     PolicyKit authentication once at startup; keep the GUI unprivileged.
   * Show operation progress, command output and errors in a resizable
-    status area instead of separate status popups.
+    status area instead of separate status popups. The status area is
+    collapsible and starts collapsed to make more room for snapshots.
   * Center the snapshot type legend and the action buttons.
   * Install the helper and PolicyKit action and depend on pkexec, with
     policykit-1 as an alternative for older systems.

@@ -57,7 +57,7 @@ guideos-snapshot-manager
 - **Snapshot-Erstellung:** Eingabe eines Namens, Erstellung mit Timeshift, GRUB-Aktualisierung.  
 - **Snapshot-Löschung:** Auswahl aus Liste, Bestätigung, Löschung mit Timeshift, GRUB-Aktualisierung.  
 - **GRUB aktualisieren:** Manuell per Button in der Oberfläche.  
-- **Status:** Laufende Aktionen, Fortschritt, Befehlsausgaben und Fehler erscheinen im Statusbereich des Hauptfensters. Die Trennlinie zur Snapshot-Liste lässt sich verschieben.
+- **Status:** Laufende Aktionen, Fortschritt, Befehlsausgaben und Fehler erscheinen im ausklappbaren Statusbereich des Hauptfensters. Er ist beim Start zugeklappt; die Trennlinie zur Snapshot-Liste lässt sich verschieben.
 
 ---
 
