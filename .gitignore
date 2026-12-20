@@ -6,6 +6,9 @@ debian/guideos-snapshot-manager/
 debian/*.debhelper.log
 debian/*.substvars
 
+# Lokale Tests
+/tests/
+
 # Generierte .deb-Pakete (im übergeordneten Verzeichnis)
 ../*.deb
 ../*.buildinfo

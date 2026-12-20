@@ -8,11 +8,15 @@ PACKAGE := guideos-snapshot-manager
 override_dh_install:
 	# Erstellen der notwendigen Verzeichnisse und Kopieren der Dateien
 	install -d debian/$(PACKAGE)/usr/bin/
+	install -d debian/$(PACKAGE)/usr/libexec
 	install -d debian/$(PACKAGE)/usr/share/icons/hicolor/256x256
 	install -d debian/$(PACKAGE)/usr/share/icons/hicolor/scalable/apps
+	install -d debian/$(PACKAGE)/usr/share/polkit-1/actions
 	install -d debian/$(PACKAGE)/usr/share/doc/$(PACKAGE)
 	install -m 644 LICENSE debian/$(PACKAGE)/usr/share/doc/$(PACKAGE)/LICENSE
 	install -m 755 guideos-snapshot-manager debian/$(PACKAGE)/usr/bin/
+	install -m 755 guideos-snapshot-manager-helper debian/$(PACKAGE)/usr/libexec/
+	install -m 644 org.guideos.snapshot-manager.policy debian/$(PACKAGE)/usr/share/polkit-1/actions/
 	install -m 644 guideos-snapshot-manager.png debian/$(PACKAGE)/usr/share/icons/hicolor/256x256/guideos-snapshot-manager.png
 	install -m 644 guideos-snapshot-manager.svg debian/$(PACKAGE)/usr/share/icons/hicolor/scalable/apps/guideos-snapshot-manager.svg
 
