@@ -1,0 +1,12 @@
+# Debian Build-Artefakte
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/guideos-snapshot-manager/
+debian/*.debhelper.log
+debian/*.substvars
+
+# Generierte .deb-Pakete (im übergeordneten Verzeichnis)
+../*.deb
+../*.buildinfo
+../*.changes

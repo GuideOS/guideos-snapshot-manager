@@ -1,3 +1,25 @@
+guideos-snapshot-manager (2.1) unstable; urgency=medium
+
+  * Added snapshot type legend below banner (O/B/H/D/W/M with descriptions)
+  * Reduced legend font size to fit in a single line
+  * Added tooltips to "Snapshot erstellen" and "Snapshot löschen" buttons
+  * Added BTRFS filesystem check on startup with user-friendly error dialog
+  * Added authentication via sudo -S with single password prompt at startup
+  * Password is cached in memory for the entire session (no repeated prompts)
+  * Wrong password triggers retry dialog; cancel or close exits the program
+  * Removed progress toasts for "Snapshot wird erstellt", "Snapshot wird gelöscht" and "GRUB wird aktualisiert"
+
+ -- ktt73 <ktt73@guideOS.de>  Thu, 02 Apr 2026 00:00:00 +0200
+
+guideos-snapshot-manager (2.0) unstable; urgency=medium
+
+  * Migrated UI from Zenity to GTK4/libadwaita
+  * Added UpdateGrub button
+  * Updated license to MIT
+  * Fixed copyright metadata (Upstream-Name and Source)
+
+ -- ktt73 <ktt73@guideOS.de>  Wed, 01 Apr 2026 00:00:00 +0200
+
 guideos-snapshot-manager (1.2.2) unstable; urgency=medium
 
   * Changed TimeShift setup dialog from question to info dialog
